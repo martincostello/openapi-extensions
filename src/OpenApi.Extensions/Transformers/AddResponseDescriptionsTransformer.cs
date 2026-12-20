@@ -17,12 +17,17 @@ internal sealed class AddResponseDescriptionsTransformer : IOpenApiOperationTran
         OpenApiOperationTransformerContext context,
         CancellationToken cancellationToken)
     {
-        foreach (var attribute in context.Description.ActionDescriptor.EndpointMetadata.OfType<OpenApiResponseAttribute>())
+        if (operation.Responses is { Count: > 0 } responses)
         {
-            if (operation.Responses is not null &&
-                operation.Responses.TryGetValue(attribute.HttpStatusCode.ToString(CultureInfo.InvariantCulture), out var response))
+            var metadata = context.Description.ActionDescriptor.EndpointMetadata;
+
+            for (int i = 0; i < metadata.Count; i++)
             {
-                response.Description = attribute.Description;
+                if (metadata[i] is OpenApiResponseAttribute attribute &&
+                    responses.TryGetValue(attribute.HttpStatusCode.ToString(CultureInfo.InvariantCulture), out var response))
+                {
+                    response.Description = attribute.Description;
+                }
             }
         }
 

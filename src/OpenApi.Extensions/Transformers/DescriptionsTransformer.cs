@@ -14,6 +14,16 @@ internal sealed class DescriptionsTransformer(Func<string, string> transformer) 
     IOpenApiOperationTransformer,
     IOpenApiSchemaTransformer
 {
+    private const string ShortestStyleCopPrefix = "Gets ";
+
+    private static readonly string[] StyleCopPrefixes =
+    [
+        "Gets or sets a value indicating ",
+        "Gets a value indicating ",
+        "Gets or sets ",
+        ShortestStyleCopPrefix,
+    ];
+
     /// <inheritdoc/>
     public Task TransformAsync(
         OpenApiOperation operation,
@@ -56,22 +66,29 @@ internal sealed class DescriptionsTransformer(Func<string, string> transformer) 
 
     internal static string RemoveStyleCopPrefixes(string description)
     {
-        string[] prefixes =
-        [
-            "Gets or sets a value indicating ",
-            "Gets a value indicating ",
-            "Gets or sets ",
-            "Gets ",
-        ];
-
-        foreach (var prefix in prefixes)
+        // All of the prefixes contain the shortest prefix, so if it is not
+        // present then there is no need to search for any of the others.
+        if (description.Contains(ShortestStyleCopPrefix, StringComparison.Ordinal))
         {
-            description = description.Replace(prefix, string.Empty, StringComparison.Ordinal);
+            foreach (var prefix in StyleCopPrefixes)
+            {
+                description = description.Replace(prefix, string.Empty, StringComparison.Ordinal);
+            }
         }
 
-        description = char.ToUpperInvariant(description[0]) + description[1..];
+        char first = description[0];
+        char upper = char.ToUpperInvariant(first);
 
-        return description;
+        if (first == upper)
+        {
+            return description;
+        }
+
+        return string.Create(description.Length, (description, upper), static (span, state) =>
+        {
+            state.description.CopyTo(span);
+            span[0] = state.upper;
+        });
     }
 
     private void ApplyResponseDescriptions(OpenApiOperation operation)

@@ -133,11 +133,13 @@ public class OpenApiExtensionsOptions
 
         if (DescriptionTransformations.Count > 1)
         {
+            Func<string, string>[] transformations = [.. DescriptionTransformations];
+
             transformer = (description) =>
             {
                 string transformed = description;
 
-                foreach (var transformer in DescriptionTransformations)
+                foreach (var transformer in transformations)
                 {
                     transformed = transformer(transformed);
                 }
