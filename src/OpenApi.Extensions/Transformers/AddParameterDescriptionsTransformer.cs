@@ -45,7 +45,7 @@ internal sealed class AddParameterDescriptionsTransformer : IOpenApiOperationTra
             {
                 if (description is not null)
                 {
-                    var parameter = parameters.FirstOrDefault((p) => p.Name == argument.Name);
+                    var parameter = parameters.FindByName(argument.Name);
                     parameter?.Description ??= description;
                 }
             }
@@ -54,7 +54,7 @@ internal sealed class AddParameterDescriptionsTransformer : IOpenApiOperationTra
 
     private ParameterDescription[] GetMethodParameterDescriptions(ApiDescription description)
     {
-        var method = description.ActionDescriptor.EndpointMetadata.OfType<MethodInfo>().FirstOrDefault();
+        var method = description.GetEndpointMethod();
 
         if (method is null)
         {

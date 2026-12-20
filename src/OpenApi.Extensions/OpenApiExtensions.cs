@@ -155,7 +155,7 @@ public static class OpenApiExtensions
 
                 var serializationContext = contexts.Count is 1
                     ? contexts[0]
-                    : new ChainedJsonSerializerContext(contexts);
+                    : new ChainedJsonSerializerContext([.. contexts]);
 
                 var examples = new AddExamplesTransformer(
                     extensions.ExamplesMetadata,
@@ -185,7 +185,7 @@ public static class OpenApiExtensions
         }
     }
 
-    private sealed class ChainedJsonSerializerContext(ICollection<JsonSerializerContext> chain) : JsonSerializerContext(null)
+    private sealed class ChainedJsonSerializerContext(JsonSerializerContext[] chain) : JsonSerializerContext(null)
     {
         [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
         protected override JsonSerializerOptions? GeneratedSerializerOptions => throw new NotSupportedException();

@@ -53,33 +53,68 @@ internal sealed class AddExamplesTransformer(
         return Task.CompletedTask;
     }
 
-    private static MethodInfo? TryGetMethodInfo(ApiDescription description)
-        => description.ActionDescriptor.EndpointMetadata.OfType<MethodInfo>().FirstOrDefault();
+    private static IOpenApiExampleMetadata? FindExample(IOpenApiExampleMetadata[] examples, Type type)
+    {
+        foreach (var example in examples)
+        {
+            if (example.ExampleType == type)
+            {
+                return example;
+            }
+        }
 
-    private void Process(OpenApiOperation operation, ApiDescription description)
+        return null;
+    }
+
+    private static IOpenApiExampleMetadata[] GetExamples(ApiDescription description, MethodExamples? method)
     {
         // Get all the examples that may apply to the operation through attributes
         // configured globally, on an API group, or on a specific endpoint.
-        var examples = description.ActionDescriptor.EndpointMetadata
-            .OfType<IOpenApiExampleMetadata>()
-            .ToArray();
+        var metadata = description.ActionDescriptor.EndpointMetadata;
+        var methodExamples = method?.Metadata ?? [];
 
-        if (_cache.GetMetadata(description) is { Length: > 0 } metadata)
+        List<IOpenApiExampleMetadata>? examples = null;
+
+        for (int i = 0; i < metadata.Count; i++)
         {
-            examples = [.. examples, .. metadata];
+            if (metadata[i] is IOpenApiExampleMetadata example)
+            {
+                examples ??= [];
+                examples.Add(example);
+            }
         }
 
-        if (operation.Parameters is { Count: > 0 } parameters)
+        if (examples is null)
         {
-            TryAddParameterExamples(parameters, description, examples);
+            return methodExamples;
         }
 
-        if (operation.RequestBody is { } body)
+        return [.. examples, .. methodExamples];
+    }
+
+    private void Process(OpenApiOperation operation, ApiDescription description)
+    {
+        // Find the method associated with the operation, if any
+        var method = _cache.GetMethod(description);
+        var examples = GetExamples(description, method);
+
+        if (method is not null)
         {
-            TryAddRequestExamples(body, description, examples);
+            if (operation.Parameters is { Count: > 0 } parameters)
+            {
+                TryAddParameterExamples(parameters, method, examples);
+            }
+
+            if (operation.RequestBody is { } body)
+            {
+                TryAddRequestExamples(body, description, method, examples);
+            }
         }
 
-        TryAddResponseExamples(operation.Responses ?? [], description, examples);
+        if (operation.Responses is { } responses)
+        {
+            TryAddResponseExamples(responses, description, examples);
+        }
     }
 
     private void Process(OpenApiSchema schema, Type type)
@@ -99,21 +134,15 @@ internal sealed class AddExamplesTransformer(
 
     private void TryAddParameterExamples(
         IList<OpenApiParameter> parameters,
-        ApiDescription description,
-        IList<IOpenApiExampleMetadata> examples)
+        MethodExamples method,
+        IOpenApiExampleMetadata[] examples)
     {
-        // Find the method associated with the operation and get its arguments
-        if (TryGetMethodInfo(description) is not { } method)
-        {
-            return;
-        }
-
-        foreach (var argument in method.GetParameters())
+        foreach (var argument in method.Parameters)
         {
             if (TryGetMetadata(argument, examples) is { } metadata)
             {
                 // Find the parameter that corresponds to the argument and set its example
-                var parameter = parameters.FirstOrDefault((p) => p.Name == argument.Name);
+                var parameter = parameters.FindByName(argument.Name);
 
                 if (parameter is Microsoft.OpenApi.OpenApiParameter { Example: null } concrete)
                 {
@@ -126,21 +155,64 @@ internal sealed class AddExamplesTransformer(
     private void TryAddRequestExamples(
         OpenApiRequestBody body,
         ApiDescription description,
-        IList<IOpenApiExampleMetadata> examples)
+        MethodExamples method,
+        IOpenApiExampleMetadata[] examples)
     {
-        if (TryGetMethodInfo(description) is not { } method)
+        if (body.Content is not { Count: > 0 } content)
         {
             return;
         }
 
-        if (body.Content is { } content)
-        {
-            foreach (var mediaType in content.Values)
-            {
-                var bodyParameter = description.ParameterDescriptions.Single((p) => p.Source == BindingSource.Body);
-                var argument = method.GetParameters().Single((p) => p.Name == bodyParameter.Name);
+        // The metadata to use is the same for all of the media types
+        var bodyParameter = description.ParameterDescriptions.Single((p) => p.Source == BindingSource.Body);
+        var argument = method.Parameters.Single((p) => p.Name == bodyParameter.Name);
 
-                if (TryGetMetadata(argument, bodyParameter, examples) is { } metadata &&
+        if (TryGetMetadata(argument, bodyParameter, examples) is not { } metadata)
+        {
+            return;
+        }
+
+        foreach (var mediaType in content.Values)
+        {
+            if (mediaType is Microsoft.OpenApi.OpenApiMediaType { Example: null } concrete)
+            {
+                concrete.Example = metadata.GenerateExample(_context);
+            }
+        }
+    }
+
+    private void TryAddResponseExamples(
+        OpenApiResponses responses,
+        ApiDescription description,
+        IOpenApiExampleMetadata[] examples)
+    {
+        foreach (var schemaResponse in description.SupportedResponseTypes)
+        {
+            schemaResponse.Type ??= schemaResponse.ModelMetadata?.ModelType;
+
+            if (schemaResponse.Type is not { } type)
+            {
+                continue;
+            }
+
+            // Try to find example metadata in the following order of precedence:
+            // 1. From the endpoint metadata
+            // 2. From the response's type
+            // 3. From examples configured in the options
+            var metadata =
+                FindExample(examples, type) ??
+                _cache.TryGetMetadata(type, includeOptions: true);
+
+            if (metadata is null ||
+                !responses.TryGetValue(schemaResponse.StatusCode.ToString(CultureInfo.InvariantCulture), out var response) ||
+                response.Content is not { } content)
+            {
+                continue;
+            }
+
+            foreach (var responseFormat in schemaResponse.ApiResponseFormats)
+            {
+                if (content.TryGetValue(responseFormat.MediaType, out var mediaType) &&
                     mediaType is Microsoft.OpenApi.OpenApiMediaType { Example: null } concrete)
                 {
                     concrete.Example = metadata.GenerateExample(_context);
@@ -149,44 +221,10 @@ internal sealed class AddExamplesTransformer(
         }
     }
 
-    private void TryAddResponseExamples(
-        OpenApiResponses responses,
-        ApiDescription description,
-        IList<IOpenApiExampleMetadata> examples)
-    {
-        foreach (var schemaResponse in description.SupportedResponseTypes)
-        {
-            schemaResponse.Type ??= schemaResponse.ModelMetadata?.ModelType;
-
-            IOpenApiExampleMetadata? metadata = null;
-
-            if (schemaResponse.Type is { } type)
-            {
-                // Try to find example metadata in the following order of precedence:
-                // 1. From the endpoint metadata
-                // 2. From the response's type
-                // 3. From examples configured in the options
-                metadata =
-                    examples.FirstOrDefault((p) => p.ExampleType == type) ??
-                    _cache.TryGetMetadata(type, includeOptions: true);
-            }
-
-            foreach (var responseFormat in schemaResponse.ApiResponseFormats)
-            {
-                if (responses.TryGetValue(schemaResponse.StatusCode.ToString(CultureInfo.InvariantCulture), out var response) &&
-                    response.Content?.TryGetValue(responseFormat.MediaType, out var mediaType) is true &&
-                    mediaType is Microsoft.OpenApi.OpenApiMediaType { Example: null } concrete)
-                {
-                    concrete.Example = metadata?.GenerateExample(_context);
-                }
-            }
-        }
-    }
-
     private IOpenApiExampleMetadata? TryGetMetadata(
         ParameterInfo argument,
         ApiParameterDescription bodyParameter,
-        IList<IOpenApiExampleMetadata> examples)
+        IOpenApiExampleMetadata[] examples)
     {
         // Try to find example metadata in the following order of precedence:
         // 1. From parameter attributes
@@ -196,13 +234,13 @@ internal sealed class AddExamplesTransformer(
         return
             _cache.TryGetMetadata(argument) ??
             _cache.TryGetMetadata(bodyParameter.Type, includeOptions: false) ??
-            examples.FirstOrDefault((p) => p.ExampleType == bodyParameter.Type) ??
+            FindExample(examples, bodyParameter.Type) ??
             _cache.TryGetMetadata(bodyParameter.Type, includeOptions: true);
     }
 
     private IOpenApiExampleMetadata? TryGetMetadata(
         ParameterInfo argument,
-        IList<IOpenApiExampleMetadata> examples)
+        IOpenApiExampleMetadata[] examples)
     {
         // Try to find example metadata in the following order of precedence:
         // 1. From parameter attributes
@@ -212,55 +250,58 @@ internal sealed class AddExamplesTransformer(
         return
             _cache.TryGetMetadata(argument) ??
             _cache.TryGetMetadata(argument.ParameterType, includeOptions: false) ??
-            examples.FirstOrDefault((p) => p.ExampleType == argument.ParameterType) ??
+            FindExample(examples, argument.ParameterType) ??
             _cache.TryGetMetadata(argument.ParameterType, includeOptions: true);
     }
 
     private sealed class ExamplesCache(ICollection<IOpenApiExampleMetadata> examplesMetadata)
     {
         private readonly FrozenDictionary<Type, IOpenApiExampleMetadata> _typeMetadata = examplesMetadata.ToFrozenDictionary((p) => p.ExampleType, (v) => v);
-        private readonly ConcurrentDictionary<MethodInfo, IOpenApiExampleMetadata[]> _methodMetadataCache = [];
+        private readonly ConcurrentDictionary<MethodInfo, MethodExamples> _methodCache = [];
         private readonly ConcurrentDictionary<ParameterInfo, IOpenApiExampleMetadata?> _parameterMetadataCache = [];
         private readonly ConcurrentDictionary<(Type Type, bool IncludeOptions), IOpenApiExampleMetadata?> _typeMetadataCache = [];
 
-        public IOpenApiExampleMetadata[] GetMetadata(ApiDescription description)
+        public MethodExamples? GetMethod(ApiDescription description)
         {
-            if (TryGetMethodInfo(description) is not { } method)
+            if (description.GetEndpointMethod() is not { } method)
             {
-                return [];
+                return null;
             }
 
-            return _methodMetadataCache.GetOrAdd(method, static (p) => [.. p.GetExampleMetadata()]);
+            return _methodCache.GetOrAdd(method, static (p) => new([.. p.GetExampleMetadata()], p.GetParameters()));
         }
 
         public IOpenApiExampleMetadata? TryGetMetadata(Type type, bool includeOptions)
         {
-            return _typeMetadataCache.GetOrAdd((type, includeOptions), (key) =>
-            {
-                if (key.Type.GetExampleMetadata() is { } metadata)
+            return _typeMetadataCache.GetOrAdd(
+                (type, includeOptions),
+                static (key, typeMetadata) =>
                 {
-                    return metadata;
-                }
-
-                if (!key.IncludeOptions)
-                {
-                    return null;
-                }
-
-                var targetType = key.Type;
-
-                while (targetType is not null)
-                {
-                    if (_typeMetadata.TryGetValue(targetType, out metadata))
+                    if (key.Type.GetExampleMetadata() is { } metadata)
                     {
                         return metadata;
                     }
 
-                    targetType = targetType.BaseType;
-                }
+                    if (!key.IncludeOptions)
+                    {
+                        return null;
+                    }
 
-                return null;
-            });
+                    var targetType = key.Type;
+
+                    while (targetType is not null)
+                    {
+                        if (typeMetadata.TryGetValue(targetType, out metadata))
+                        {
+                            return metadata;
+                        }
+
+                        targetType = targetType.BaseType;
+                    }
+
+                    return null;
+                },
+                _typeMetadata);
         }
 
         public IOpenApiExampleMetadata? TryGetMetadata(ParameterInfo parameter)
@@ -270,4 +311,11 @@ internal sealed class AddExamplesTransformer(
                 static (key) => key.GetExampleMetadata().FirstOrDefault((p) => p.ExampleType == key.ParameterType));
         }
     }
+
+    /// <summary>
+    /// Represents the cached reflection data for the method associated with an endpoint.
+    /// </summary>
+    /// <param name="Metadata">The example metadata declared on the method and its return value.</param>
+    /// <param name="Parameters">The parameters of the method.</param>
+    private sealed record MethodExamples(IOpenApiExampleMetadata[] Metadata, ParameterInfo[] Parameters);
 }

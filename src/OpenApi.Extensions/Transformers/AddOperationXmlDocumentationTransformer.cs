@@ -1,6 +1,7 @@
 ﻿// Copyright (c) Martin Costello, 2024. All rights reserved.
 // Licensed under the Apache 2.0 license. See the LICENSE file in the project root for full license information.
 
+using System.Collections.Concurrent;
 using System.Reflection;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Mvc.Controllers;
@@ -16,6 +17,8 @@ namespace MartinCostello.OpenApi.Transformers;
 /// <param name="service">The <see cref="IDescriptionService"/> to use.</param>
 internal sealed class AddOperationXmlDocumentationTransformer(XmlDescriptionService service) : IOpenApiOperationTransformer
 {
+    private readonly ConcurrentDictionary<MemberInfo, string?> _memberNames = [];
+    private readonly ConcurrentDictionary<MethodInfo, string?> _methodNames = [];
     private readonly XmlDescriptionService _service = service;
 
     /// <inheritdoc/>
@@ -24,21 +27,12 @@ internal sealed class AddOperationXmlDocumentationTransformer(XmlDescriptionServ
         OpenApiOperationTransformerContext context,
         CancellationToken cancellationToken)
     {
-        ApplyOperationDescription(operation, context);
-        ApplyParametersDescription(operation, context);
+        var methodName = GetXmlMethodName(context);
+
+        ApplyOperationDescription(operation, methodName);
+        ApplyParametersDescription(operation, context, methodName);
 
         return Task.CompletedTask;
-    }
-
-    private static string? GetXmlMethodName(OpenApiOperationTransformerContext context)
-    {
-        if (GetMethodInfo(context.Description) is { } methodInfo &&
-            XmlCommentsHelper.GetMemberName(methodInfo) is { Length: > 0 } name)
-        {
-            return name;
-        }
-
-        return null;
     }
 
     private static MethodInfo? GetMethodInfo(ApiDescription description)
@@ -48,7 +42,7 @@ internal sealed class AddOperationXmlDocumentationTransformer(XmlDescriptionServ
             return descriptor.MethodInfo;
         }
 
-        return description.ActionDescriptor.EndpointMetadata.OfType<MethodInfo>().FirstOrDefault();
+        return description.GetEndpointMethod();
     }
 
     private static bool TryApplyParameterDescription(
@@ -56,7 +50,7 @@ internal sealed class AddOperationXmlDocumentationTransformer(XmlDescriptionServ
         ApiParameterDescription parameterDescription,
         string description)
     {
-        var parameter = operation.Parameters?.FirstOrDefault((p) => p.Name == parameterDescription.Name);
+        var parameter = operation.Parameters?.FindByName(parameterDescription.Name);
 
         if (parameter is null)
         {
@@ -68,11 +62,22 @@ internal sealed class AddOperationXmlDocumentationTransformer(XmlDescriptionServ
         return true;
     }
 
+    private string? GetXmlMethodName(OpenApiOperationTransformerContext context)
+    {
+        if (GetMethodInfo(context.Description) is { } methodInfo &&
+            _methodNames.GetOrAdd(methodInfo, static (p) => XmlCommentsHelper.GetMemberName(p)) is { Length: > 0 } name)
+        {
+            return name;
+        }
+
+        return null;
+    }
+
     private void ApplyOperationDescription(
         OpenApiOperation operation,
-        OpenApiOperationTransformerContext context)
+        string? methodName)
     {
-        if (GetXmlMethodName(context) is not { Length: > 0 } methodName)
+        if (methodName is null)
         {
             return;
         }
@@ -92,7 +97,8 @@ internal sealed class AddOperationXmlDocumentationTransformer(XmlDescriptionServ
 
     private void ApplyParametersDescription(
         OpenApiOperation operation,
-        OpenApiOperationTransformerContext context)
+        OpenApiOperationTransformerContext context,
+        string? methodName)
     {
         if (operation.Parameters is null)
         {
@@ -106,7 +112,7 @@ internal sealed class AddOperationXmlDocumentationTransformer(XmlDescriptionServ
                 continue;
             }
 
-            TryApplyEndpointParameterDescription(operation, context, description);
+            TryApplyEndpointParameterDescription(operation, description, methodName);
         }
     }
 
@@ -115,7 +121,7 @@ internal sealed class AddOperationXmlDocumentationTransformer(XmlDescriptionServ
         ApiParameterDescription description)
     {
         if (description.ParameterDescriptor is not IParameterInfoParameterDescriptor descriptor ||
-            XmlCommentsHelper.GetMemberName(descriptor.ParameterInfo.Member) is not { Length: > 0 } name ||
+            _memberNames.GetOrAdd(descriptor.ParameterInfo.Member, static (p) => XmlCommentsHelper.GetMemberName(p)) is not { Length: > 0 } name ||
             _service.GetDescription(name) is not { Length: > 0 } summary)
         {
             return false;
@@ -126,10 +132,10 @@ internal sealed class AddOperationXmlDocumentationTransformer(XmlDescriptionServ
 
     private bool TryApplyEndpointParameterDescription(
         OpenApiOperation operation,
-        OpenApiOperationTransformerContext context,
-        ApiParameterDescription description)
+        ApiParameterDescription description,
+        string? methodName)
     {
-        if (GetXmlMethodName(context) is { Length: > 0 } methodName &&
+        if (methodName is not null &&
             _service.GetDescription(methodName, description.Name) is { Length: > 0 } summary)
         {
             return TryApplyParameterDescription(operation, description, summary);

@@ -27,8 +27,6 @@ internal static partial class ExampleFormatter
     public static JsonNode? AsJson<T>(T example, JsonSerializerContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-
-        string? json = JsonSerializer.Serialize(example, typeof(T), context);
-        return JsonValue.Parse(json);
+        return JsonSerializer.SerializeToNode(example, typeof(T), context);
     }
 }
